@@ -12,15 +12,18 @@ Windows 10 puts an invisible border of about 7 px around every window so it's ea
 
 A small PowerShell script runs hidden in the background. About every 0.4 s it checks every visible window:
 
-- Is it touching the bottom of the screen **and** the left or right edge? (= snapped)
-- Is its visible top edge 1–60 px below the top of the screen?
+- Is it touching the bottom of the screen **and** the left or right edge?
+- Was it really snapped by Windows? (Windows remembers a snapped window's pre-snap position. A window you placed yourself sits exactly at that position and is left alone.)
+- Is its visible top edge 1–30 px below the top of the screen?
 
-If so, and the gap measures the same twice in a row, it pulls the top edge up. The bottom stays where it is.
+If so, and the gap measures the same twice in a row, it pulls the top edge up to the top of the screen, never past it. The bottom stays where it is.
 
 Safeguards:
 
 - Doesn't step in while the left mouse button is held down (you're dragging a window)
+- Only touches real snapped app windows: no windows you placed yourself, no untitled helper windows, dialogs, popups or tool windows
 - Ignores maximized windows, minimized windows and quarter-snapped windows
+- Never moves a window above the top edge of the screen
 - Stops after 3 tries if an app keeps fighting the correction
 - Writes every correction to a log, so you can see what it did
 

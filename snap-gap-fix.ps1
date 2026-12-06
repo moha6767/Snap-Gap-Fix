@@ -15,6 +15,8 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class SnapGapFix {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct WINDOWPLACEMENT { public int length; public int flags; public int showCmd; public POINT min; public POINT max; public RECT normal; }
   [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
   delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
@@ -25,6 +27,9 @@ public static class SnapGapFix {
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);
+  [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
   [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int k);
@@ -32,7 +37,7 @@ public static class SnapGapFix {
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int s);
 
-  const int MaxGap = 60;      // larger gaps are treated as intentional
+  const int MaxGap = 30;      // larger gaps are treated as intentional
   const int Tolerance = 2;    // px
   static Dictionary<IntPtr,int> seen = new Dictionary<IntPtr,int>();
   static Dictionary<IntPtr,int> tries = new Dictionary<IntPtr,int>();
@@ -40,6 +45,11 @@ public static class SnapGapFix {
 
   static void Log(string s) {
     try { File.AppendAllText(logPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + s + Environment.NewLine); } catch {}
+  }
+
+  static bool Same(RECT a, RECT n, int dx, int dy) {
+    return Math.Abs(a.L - (n.L + dx)) <= Tolerance && Math.Abs(a.T - (n.T + dy)) <= Tolerance
+        && Math.Abs(a.R - (n.R + dx)) <= Tolerance && Math.Abs(a.B - (n.B + dy)) <= Tolerance;
   }
 
   static string Describe(IntPtr h) {
@@ -66,6 +76,9 @@ public static class SnapGapFix {
     EnumWindows((h, l) => {
       if (!IsWindowVisible(h) || IsIconic(h) || IsZoomed(h)) return true;
       if ((GetWindowLong(h, -16) & 0x00040000) == 0) return true;   // resizable windows only (WS_THICKFRAME)
+      if ((GetWindowLong(h, -20) & 0x00000080) != 0) return true;   // no tool windows (WS_EX_TOOLWINDOW)
+      if (GetWindow(h, 4) != IntPtr.Zero) return true;              // no owned windows (dialogs, popups)
+      if (GetWindowTextLength(h) == 0) return true;                 // no untitled helper windows
       int cloaked; DwmGetWindowAttribute(h, 14, out cloaked, 4);   // DWMWA_CLOAKED
       if (cloaked != 0) return true;
       RECT r, e;
@@ -77,7 +90,14 @@ public static class SnapGapFix {
       int gap = e.T - wa.T;
       bool bottomOk = Math.Abs(e.B - wa.B) <= Tolerance;
       bool sideOk = Math.Abs(e.L - wa.L) <= Tolerance || Math.Abs(e.R - wa.R) <= Tolerance;
-      if (bottomOk && sideOk && gap >= 1 && gap <= MaxGap) hits[h] = gap;
+      if (!(bottomOk && sideOk && gap >= 1 && gap <= MaxGap)) return true;
+      // Only real snaps: Windows keeps the pre-snap position as "normal position".
+      // A window you placed yourself sits exactly at its normal position -> leave it alone.
+      var wp = new WINDOWPLACEMENT(); wp.length = Marshal.SizeOf(wp);
+      if (!GetWindowPlacement(h, ref wp)) return true;
+      int dx = wa.L - mi.rcMonitor.L, dy = wa.T - mi.rcMonitor.T;   // normal position is in workspace coordinates
+      if (Same(r, wp.normal, 0, 0) || Same(r, wp.normal, dx, dy)) return true;
+      hits[h] = gap;
       return true;
     }, IntPtr.Zero);
 
@@ -89,8 +109,13 @@ public static class SnapGapFix {
       if (n >= 3) continue;                                         // the app resists: give up on it
       tries[kv.Key] = n + 1;
       RECT r; GetWindowRect(kv.Key, out r);
-      SetWindowPos(kv.Key, IntPtr.Zero, r.L, r.T - kv.Value, r.R - r.L, (r.B - r.T) + kv.Value, 0x0014); // NOZORDER | NOACTIVATE
-      Log("closed " + kv.Value + " px gap: " + Describe(kv.Key));
+      var mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(mi);
+      if (!GetMonitorInfo(MonitorFromWindow(kv.Key, 2), ref mi)) continue;
+      // Move the top edge up by the gap, but never above the top of the screen's work area.
+      int newTop = Math.Max(r.T - kv.Value, mi.rcWork.T);
+      if (newTop >= r.T) continue;
+      SetWindowPos(kv.Key, IntPtr.Zero, r.L, newTop, r.R - r.L, r.B - newTop, 0x0014); // NOZORDER | NOACTIVATE
+      Log("closed " + (r.T - newTop) + " px gap: " + Describe(kv.Key));
     }
     foreach (var k in new List<IntPtr>(tries.Keys)) if (!hits.ContainsKey(k)) tries.Remove(k);
     seen = hits;
