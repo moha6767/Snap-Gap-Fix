@@ -41,6 +41,7 @@ public static class SnapGapFix {
   const int Tolerance = 2;    // px
   static Dictionary<IntPtr,int> seen = new Dictionary<IntPtr,int>();
   static Dictionary<IntPtr,int> tries = new Dictionary<IntPtr,int>();
+  static Dictionary<IntPtr,string> skipped = new Dictionary<IntPtr,string>();
   static string logPath;
 
   static void Log(string s) {
@@ -73,12 +74,10 @@ public static class SnapGapFix {
     if ((GetAsyncKeyState(0x01) & 0x8000) != 0) { seen.Clear(); return; }
 
     var hits = new Dictionary<IntPtr,int>();
+    var notes = new Dictionary<IntPtr,string>();
     EnumWindows((h, l) => {
       if (!IsWindowVisible(h) || IsIconic(h) || IsZoomed(h)) return true;
       if ((GetWindowLong(h, -16) & 0x00040000) == 0) return true;   // resizable windows only (WS_THICKFRAME)
-      if ((GetWindowLong(h, -20) & 0x00000080) != 0) return true;   // no tool windows (WS_EX_TOOLWINDOW)
-      if (GetWindow(h, 4) != IntPtr.Zero) return true;              // no owned windows (dialogs, popups)
-      if (GetWindowTextLength(h) == 0) return true;                 // no untitled helper windows
       int cloaked; DwmGetWindowAttribute(h, 14, out cloaked, 4);   // DWMWA_CLOAKED
       if (cloaked != 0) return true;
       RECT r, e;
@@ -90,16 +89,34 @@ public static class SnapGapFix {
       int gap = e.T - wa.T;
       bool bottomOk = Math.Abs(e.B - wa.B) <= Tolerance;
       bool sideOk = Math.Abs(e.L - wa.L) <= Tolerance || Math.Abs(e.R - wa.R) <= Tolerance;
-      if (!(bottomOk && sideOk && gap >= 1 && gap <= MaxGap)) return true;
-      // Only real snaps: Windows keeps the pre-snap position as "normal position".
-      // A window you placed yourself sits exactly at its normal position -> leave it alone.
-      var wp = new WINDOWPLACEMENT(); wp.length = Marshal.SizeOf(wp);
-      if (!GetWindowPlacement(h, ref wp)) return true;
-      int dx = wa.L - mi.rcMonitor.L, dy = wa.T - mi.rcMonitor.T;   // normal position is in workspace coordinates
-      if (Same(r, wp.normal, 0, 0) || Same(r, wp.normal, dx, dy)) return true;
-      hits[h] = gap;
+      if (!(bottomOk && sideOk && gap >= 1 && gap <= 200)) return true;  // not a gap candidate at all
+
+      // From here on the window looks like a snapped window with a gap. Fix it, or note why not.
+      string why = null;
+      if ((GetWindowLong(h, -20) & 0x00000080) != 0) why = "tool window";
+      else if (GetWindow(h, 4) != IntPtr.Zero) why = "owned window (dialog/popup)";
+      else if (GetWindowTextLength(h) == 0) why = "untitled window";
+      else if (gap > MaxGap) why = "gap larger than " + MaxGap + " px";
+      else if (r.T <= wa.T) why = "window already at the top, the app does not paint the strip";
+      else {
+        // Only real snaps: Windows keeps the pre-snap position as "normal position".
+        // A window you placed yourself sits exactly at its normal position -> leave it alone.
+        var wp = new WINDOWPLACEMENT(); wp.length = Marshal.SizeOf(wp);
+        int dx = wa.L - mi.rcMonitor.L, dy = wa.T - mi.rcMonitor.T;   // normal position is in workspace coordinates
+        if (!GetWindowPlacement(h, ref wp)) why = "no window placement";
+        else if (Same(r, wp.normal, 0, 0) || Same(r, wp.normal, dx, dy)) why = "placed by hand, not snapped";
+      }
+      if (why == null) hits[h] = gap;
+      else notes[h] = gap + " px gap left alone (" + why + ")";
       return true;
     }, IntPtr.Zero);
+
+    // Log every skipped gap once, so you can see why a gap stayed.
+    foreach (var kv in notes) {
+      string last;
+      if (!skipped.TryGetValue(kv.Key, out last) || last != kv.Value) Log(kv.Value + ": " + Describe(kv.Key));
+    }
+    skipped = notes;
 
     foreach (var kv in hits) {
       int prev;
