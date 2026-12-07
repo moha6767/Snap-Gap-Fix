@@ -42,8 +42,11 @@ This copies the script to `%LOCALAPPDATA%\Programs\Snap-Gap-Fix`, adds it to you
 Log: `%LOCALAPPDATA%\Programs\Snap-Gap-Fix\snap-gap-fix.log`
 
 ```
-2026-12-06 14:32:11  closed 52 px gap: Claude "Claude"
+2026-12-07 10:22:24  closed 20 px gap: Statistics "Statistics v3.3.6"
+2026-12-07 10:22:29  20 px gap left alone (placed by hand, not snapped): notepad "notepad - Editor"
 ```
+
+If a gap stays, the log says why (placed by hand, gap too large, dialog/popup, or the window already sits at the top and the app just doesn't paint the strip).
 
 ## Uninstall
 
