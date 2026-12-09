@@ -53,6 +53,10 @@ public static class SnapGapFix {
         && Math.Abs(a.R - (n.R + dx)) <= Tolerance && Math.Abs(a.B - (n.B + dy)) <= Tolerance;
   }
 
+  static string What(int gap) {
+    return gap > 0 ? gap + " px gap" : "top cut off by " + (-gap) + " px";
+  }
+
   static string Describe(IntPtr h) {
     var sb = new StringBuilder(200); GetWindowText(h, sb, 200);
     string proc = "?";
@@ -89,15 +93,16 @@ public static class SnapGapFix {
       int gap = e.T - wa.T;
       bool bottomOk = Math.Abs(e.B - wa.B) <= Tolerance;
       bool sideOk = Math.Abs(e.L - wa.L) <= Tolerance || Math.Abs(e.R - wa.R) <= Tolerance;
-      if (!(bottomOk && sideOk && gap >= 1 && gap <= 200)) return true;  // not a gap candidate at all
+      // gap > 0: empty strip above the window. gap < 0: the top of the window is cut off above the screen.
+      if (!(bottomOk && sideOk && gap != 0 && Math.Abs(gap) <= 200)) return true;  // not a candidate at all
 
-      // From here on the window looks like a snapped window with a gap. Fix it, or note why not.
+      // From here on the window looks like a snapped window that is off at the top. Fix it, or note why not.
       string why = null;
       if ((GetWindowLong(h, -20) & 0x00000080) != 0) why = "tool window";
       else if (GetWindow(h, 4) != IntPtr.Zero) why = "owned window (dialog/popup)";
       else if (GetWindowTextLength(h) == 0) why = "untitled window";
-      else if (gap > MaxGap) why = "gap larger than " + MaxGap + " px";
-      else if (r.T <= wa.T) why = "window already at the top, the app does not paint the strip";
+      else if (Math.Abs(gap) > MaxGap) why = "more than " + MaxGap + " px off";
+      else if (gap > 0 && r.T <= wa.T) why = "window already at the top, the app does not paint the strip";
       else {
         // Only real snaps: Windows keeps the pre-snap position as "normal position".
         // A window you placed yourself sits exactly at its normal position -> leave it alone.
@@ -107,7 +112,7 @@ public static class SnapGapFix {
         else if (Same(r, wp.normal, 0, 0) || Same(r, wp.normal, dx, dy)) why = "placed by hand, not snapped";
       }
       if (why == null) hits[h] = gap;
-      else notes[h] = gap + " px gap left alone (" + why + ")";
+      else notes[h] = What(gap) + " left alone (" + why + ")";
       return true;
     }, IntPtr.Zero);
 
@@ -125,14 +130,18 @@ public static class SnapGapFix {
       int n; tries.TryGetValue(kv.Key, out n);
       if (n >= 3) continue;                                         // the app resists: give up on it
       tries[kv.Key] = n + 1;
-      RECT r; GetWindowRect(kv.Key, out r);
+      RECT r, e; GetWindowRect(kv.Key, out r);
+      if (DwmGetWindowAttribute(kv.Key, 9, out e, 16) != 0) e = r;
       var mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(mi);
       if (!GetMonitorInfo(MonitorFromWindow(kv.Key, 2), ref mi)) continue;
-      // Move the top edge up by the gap, but never above the top of the screen's work area.
-      int newTop = Math.Max(r.T - kv.Value, mi.rcWork.T);
-      if (newTop >= r.T) continue;
-      SetWindowPos(kv.Key, IntPtr.Zero, r.L, newTop, r.R - r.L, r.B - newTop, 0x0014); // NOZORDER | NOACTIVATE
-      Log("closed " + (r.T - newTop) + " px gap: " + Describe(kv.Key));
+      RECT wa = mi.rcWork;
+      // Put the visible frame exactly into the corner: top and bottom on the work area,
+      // and the screen-side edge on the screen edge. The inner edge (next to the other window) stays.
+      int nT = r.T + (wa.T - e.T), nB = r.B + (wa.B - e.B), nL = r.L, nR = r.R;
+      if (Math.Abs(e.L - wa.L) <= Tolerance) nL = r.L + (wa.L - e.L);
+      if (Math.Abs(e.R - wa.R) <= Tolerance) nR = r.R + (wa.R - e.R);
+      SetWindowPos(kv.Key, IntPtr.Zero, nL, nT, nR - nL, nB - nT, 0x0014); // NOZORDER | NOACTIVATE
+      Log((kv.Value > 0 ? "closed " : "fixed: ") + What(kv.Value) + ": " + Describe(kv.Key));
     }
     foreach (var k in new List<IntPtr>(tries.Keys)) if (!hits.ContainsKey(k)) tries.Remove(k);
     seen = hits;
